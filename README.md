@@ -9,7 +9,7 @@ without us.
 | --- | --- |
 | `brewless-base:php<version>` | What an application runs on: FrankenPHP, the usual PHP extensions and `uv` (the event loop of a realtime server), `pg_dump` and `pdftotext`, a default server configuration and entrypoint |
 | `brewless-builder:php<version>` | The base plus Composer, Node 24, `crane`, `rclone`, the PostgreSQL 18 client, `pgloader` and the MariaDB client; the build job in your project runs in it, and so do a file import from another S3 bucket and a database import |
-| `brewless-base:rust` and `brewless-builder:rust<version>` | A trial: what a [Laravel for Rust](https://laravel.com/rust) application runs on (Debian with certificates; the application is one binary) and what its build job runs in (the Rust toolchain, Node 24, `crane`, `rclone`). From `rust/`, published by `rust.yml` |
+| `brewless-base:rust` and `brewless-builder:rust<version>` | A trial: what a [Laravel for Rust](https://laravel.com/rust) application runs on (Debian with certificates; the application is one binary) and what its build job runs in (the Rust toolchain, Node 24, `crane`, `rclone`). From `rust/`, published by `rust.yml`; see [The Rust images](#the-rust-images) |
 | `brewless-realtime:<version>` | Laravel Reverb on its own, for the WebSockets of one application; see [Realtime](#realtime) |
 | `brewless-malware:<version>` | ClamAV and the runner of Malware Protection, which scans Object Storage buckets in the customer's own Scaleway account; see [Malware Protection](#malware-protection) |
 
@@ -50,6 +50,38 @@ scan, so a finding without a fix shows in Brewless's admin panel. The
 repository needs `BREWLESS_IMAGES_WEBHOOK_URL` and `BREWLESS_IMAGES_WEBHOOK_SECRET`,
 both as repository secrets so this public repository's logs never show them;
 without them nothing is called.
+
+### The Rust images
+
+The same hourly run watches `brewless-base:rust` and `brewless-builder:rust1.100`,
+in a job of its own after the one of the PHP images. It scans both with Trivy.
+A CRITICAL or HIGH finding in a Debian package that has a fix, and that no
+rebuild was made for yet (`security/rust-rebuilt.json`), starts `rust.yml`,
+which builds the image concerned without its cache, so its `apt-get upgrade`
+runs again, and publishes both. `rust.yml` then tells Brewless through the same
+signed webhook, with `"runtime": "rust"` and the vulnerabilities it rebuilt
+for. Brewless puts a new base image under every live Laravel for Rust release:
+the layer with the binary goes onto it as it is, and nothing is compiled.
+
+What this does not do:
+
+- **A new Rust release is not picked up.** The toolchain is the one in
+  `RUST_VERSION` (`rust/Dockerfile` and `rust.yml`) and in the builder's tag,
+  today 1.100. Only the Debian packages under it move by themselves. To move
+  the toolchain, change `RUST_VERSION` in both places, publish, and give
+  Brewless the new tag and digest (`brewless.build.rust` in brewless/app).
+- **A finding outside Debian's packages rebuilds nothing.** The Rust toolchain,
+  Node, `crane` and `rclone` are pinned in the Dockerfile, so a rebuild would
+  bring the same ones. Such a finding goes to Brewless with the scan and waits
+  for a new pin.
+- **A fix does not reach what is compiled into an application.** A
+  vulnerability in a crate, or in Rust's standard library, is in the binary: it
+  takes a new build of that application.
+
+A rebuild of the Rust images never builds or publishes the PHP images, and a
+rebuild of the PHP images never builds or publishes these: `publish.yml`
+ignores `rust/`, `rust.yml` and `security/`, and each job keeps what it rebuilt
+for in a file of its own.
 
 ## How a build uses them
 

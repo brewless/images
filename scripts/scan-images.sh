@@ -3,6 +3,10 @@
 # document: [{"image": "brewless-base:php8.4", "findings": [{"id", "severity", "package", "installed",
 # "fixed", "type"}]}]. `fixed` is null when no fix is out yet; `type` is what Trivy found it in
 # (debian, alpine, composer, gobinary, ...). Used by .github/workflows/runtime-updates.yml.
+#
+# Without IMAGES it scans the PHP images and the realtime image. With IMAGES, a list of names such as
+# "brewless-base:rust brewless-builder:rust1.100", it scans those and nothing else: the watch of the
+# Rust images (BL-412) is a job of its own and never changes what the PHP job sees.
 set -euo pipefail
 
 OWNER="${OWNER:-brewless}"
@@ -12,8 +16,12 @@ VERSIONS="${VERSIONS:-$(grep -E '^[0-9]+\.[0-9]+$' php-versions | tr '\n' ' ')}"
 TRIVY_IMAGE="${TRIVY_IMAGE:-aquasec/trivy:0.58.1}"
 
 images=()
-for v in $VERSIONS; do images+=("brewless-base:php$v" "brewless-builder:php$v"); done
-images+=("brewless-realtime:$(tr -d '[:space:]' < realtime/VERSION)")
+if [ -n "${IMAGES:-}" ]; then
+  read -r -a images <<< "$IMAGES"
+else
+  for v in $VERSIONS; do images+=("brewless-base:php$v" "brewless-builder:php$v"); done
+  images+=("brewless-realtime:$(tr -d '[:space:]' < realtime/VERSION)")
+fi
 
 echo '['
 first=true

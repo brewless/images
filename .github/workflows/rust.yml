@@ -6,10 +6,22 @@ name: Rust images
 #   ghcr.io/brewless/brewless-base:rust             what the application's binary runs on
 #   ghcr.io/brewless/brewless-builder:rust<version> the Rust toolchain and the tools of the build job
 #
-# Published from main, when the images themselves change or when started by hand. Brewless pins both
-# by digest in its configuration (`brewless.build.rust`), so a new publish is used once those digests
-# are updated there; the hourly watch, the scan and the webhook of the PHP images know nothing of
-# these tags.
+# Published from main, when the images themselves change or when started by hand or by the hourly
+# watch (runtime-updates.yml, BL-412). That watch scans both published images and starts this workflow
+# when a Debian package in one of them has a fix no rebuild was made for yet, naming the image to build
+# without its cache (`fresh`) and what it found (`reason`). The images upgrade their Debian packages
+# when they are built, so a rebuild without the cache takes the fix.
+#
+# After a publish Brewless is told through the signed webhook the PHP images use, with
+# `"runtime": "rust"`. It reads the two digests from ghcr.io itself and puts a new base image under
+# every live Laravel for Rust release: the layer with the binary goes onto it as it is, nothing is
+# compiled. A Brewless from before BL-412 leaves the word it does not know out and finds no PHP image
+# changed, so it does nothing.
+#
+# The Rust toolchain is the one named in RUST_VERSION and in the builder's tag. A new Rust release is
+# never taken by itself: only the Debian packages under it move here. This workflow builds and
+# publishes the two Rust images and no other; publish.yml, which publishes the PHP images, ignores
+# rust/ and this file.
 on:
   pull_request:
     paths: ['rust/**', '.github/workflows/rust.yml']
@@ -17,6 +29,15 @@ on:
     branches: [main]
     paths: ['rust/**', '.github/workflows/rust.yml']
   workflow_dispatch:
+    inputs:
+      fresh:
+        description: 'The images to build without their cache, so they take the Debian fixes that are out: "base", "builder" or "base builder"'
+        required: false
+        default: ''
+      reason:
+        description: 'What the runtime-updates workflow published for, as JSON: {"vulnerabilities": [...]}'
+        required: false
+        default: '{}'
 
 permissions:
   contents: read
@@ -48,6 +69,8 @@ jobs:
           build-args: RUST_VERSION=${{ env.RUST_VERSION }}
           platforms: linux/amd64
           load: true
+          # A rebuild for a fix must run apt-get upgrade again, which a cached layer would skip.
+          no-cache: ${{ contains(github.event.inputs.fresh, 'base') }}
           tags: brewless-base:ci
           cache-from: type=gha,scope=rust-base
           cache-to: type=gha,mode=max,scope=rust-base
@@ -59,6 +82,7 @@ jobs:
           build-args: RUST_VERSION=${{ env.RUST_VERSION }}
           platforms: linux/amd64
           load: true
+          no-cache: ${{ contains(github.event.inputs.fresh, 'builder') }}
           tags: brewless-builder:ci
           cache-from: type=gha,scope=rust-builder
           cache-to: type=gha,mode=max,scope=rust-builder
@@ -67,19 +91,24 @@ jobs:
         run: |
           # The builder has every tool the build script calls.
           docker run --rm -e RUST_VERSION brewless-builder:ci sh -c 'rustc --version | grep -q "^rustc $RUST_VERSION\." && cargo --version && node --version && npm --version && crane version && rclone version >/dev/null && php -r "echo PHP_VERSION, PHP_EOL;" && curl --version >/dev/null && zstd --version >/dev/null'
+          # It can put a live release's layer on a new base image without compiling (BL-412): the script
+          # Brewless runs in it for that reads the image's manifest with PHP and moves the layer with crane.
+          test "$(echo '{"layers":[{"digest":"sha256:a"},{"digest":"sha256:b"}]}' | docker run --rm -i brewless-builder:ci php -r '$m = json_decode(stream_get_contents(STDIN), true); $l = is_array($m) ? end($m["layers"]) : null; echo is_array($l) ? $l["digest"] : "";')" = 'sha256:b'
+          docker run --rm brewless-builder:ci sh -c 'crane append --help >/dev/null && crane mutate --help >/dev/null && crane blob --help >/dev/null'
           # The base starts the binary it is given, as the user the build sets, on every interface.
           mkdir -p app/.brewless && printf '#!/bin/sh\necho "$SERVER_HOST:$SERVER_PORT $*"\n' > app/.brewless/app && chmod +x app/.brewless/app
           test "$(docker run --rm --user www-data -v "$PWD/app:/app:ro" brewless-base:ci)" = '0.0.0.0:8080 '
           test "$(docker run --rm --user www-data -v "$PWD/app:/app:ro" brewless-base:ci migrate --force)" = '0.0.0.0:8080 migrate --force'
 
+      # Only main publishes: started by hand on another branch, it builds and checks and stops there.
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
       - name: Push
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
           OWNER: ghcr.io/${{ github.repository_owner }}
         run: |
@@ -95,3 +124,24 @@ jobs:
             echo "| \`$OWNER/brewless-base:rust\` | \`$(docker buildx imagetools inspect "$OWNER/brewless-base:rust" --format '{{json .Manifest}}' | jq -r .digest)\` |"
             echo "| \`$OWNER/brewless-builder:rust$RUST_VERSION\` | \`$(docker buildx imagetools inspect "$OWNER/brewless-builder:rust$RUST_VERSION" --format '{{json .Manifest}}' | jq -r .digest)\` |"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # Tell Brewless the Rust images are published (BL-412), with what the watch rebuilt them for. Every
+      # publish may call: Brewless reads the digests itself and only acts on a base image that changed
+      # and fixed something. The request is signed over its moment and body with the shared secret; the
+      # address and the secret are repository secrets, which the logs of this public repository never show.
+      - name: Call Brewless
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          URL: ${{ secrets.BREWLESS_IMAGES_WEBHOOK_URL }}
+          SECRET: ${{ secrets.BREWLESS_IMAGES_WEBHOOK_SECRET }}
+          REASON: ${{ github.event.inputs.reason || '{}' }}
+        run: |
+          if [ -z "$URL" ] || [ -z "$SECRET" ]; then
+            echo "::warning::The secret BREWLESS_IMAGES_WEBHOOK_URL or BREWLESS_IMAGES_WEBHOOK_SECRET is not set; Brewless is not told."
+            exit 0
+          fi
+          body=$(echo "$REASON" | jq -c '{event: "published", runtime: "rust", vulnerabilities: (.vulnerabilities // []), new_versions: []}')
+          moment="$(date +%s)"
+          signature="sha256=$(printf '%s' "$moment.$body" | openssl dgst -sha256 -hmac "$SECRET" -r | cut -d' ' -f1)"
+          curl -fsS -o /dev/null -X POST "$URL" -H 'Content-Type: application/json' -H "X-Brewless-Timestamp: $moment" -H "X-Brewless-Signature: $signature" --data "$body" 2>/dev/null \
+            || { echo "::error::Brewless did not take the report (the address and the error are left out of this public log)."; exit 1; }

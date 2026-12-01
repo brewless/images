@@ -9,6 +9,11 @@ name: Runtime security updates
 # application. A finding without a fix only goes to Brewless, for the admin panel. A superadmin can
 # start this by hand from the Brewless admin panel (workflow_dispatch).
 #
+# The two Rust images are watched by a job of their own, after the one of the PHP images (BL-412): it
+# scans them, and a fix in a Debian package that no rebuild was made for yet starts rust.yml, which
+# rebuilds, publishes and tells Brewless. The two jobs share nothing: the PHP job is what it was, and
+# neither rebuilds or publishes the other's images.
+#
 # This repository is public, and so are its Actions logs: the webhook address and its secret are
 # both repository secrets, which GitHub masks, and nothing here prints them.
 on:
@@ -118,6 +123,72 @@ jobs:
           reason=$(jq -cn --argjson php "$PHP" --argjson added "$ADDED" --slurpfile new new.json '{php: $php, new_versions: $added, vulnerabilities: [$new[0][] | {id, severity, image, package, fixed}]}')
           # A push with this workflow's token starts no other workflow, so publish is started by name.
           gh workflow run publish.yml --ref main -f reason="$reason"
+
+      - name: Report the scan to Brewless
+        env:
+          URL: ${{ secrets.BREWLESS_IMAGES_WEBHOOK_URL }}
+          SECRET: ${{ secrets.BREWLESS_IMAGES_WEBHOOK_SECRET }}
+        run: |
+          if [ -z "$URL" ] || [ -z "$SECRET" ]; then
+            echo "::warning::The secret BREWLESS_IMAGES_WEBHOOK_URL or BREWLESS_IMAGES_WEBHOOK_SECRET is not set; Brewless is not told."
+            exit 0
+          fi
+          body=$(jq -c '{event: "scanned", scans: [.[] | {image, findings: [.findings[] | {id, severity, package, installed, fixed}]}]}' scans.json)
+          moment="$(date +%s)"
+          signature="sha256=$(printf '%s' "$moment.$body" | openssl dgst -sha256 -hmac "$SECRET" -r | cut -d' ' -f1)"
+          curl -fsS -o /dev/null -X POST "$URL" -H 'Content-Type: application/json' -H "X-Brewless-Timestamp: $moment" -H "X-Brewless-Signature: $signature" --data "$body" 2>/dev/null \
+            || { echo "::error::Brewless did not take the report (the address and the error are left out of this public log)."; exit 1; }
+
+  # The Rust images (BL-412): brewless-base:rust, which a Laravel for Rust binary runs on, and the
+  # builder it is compiled in. Only a fix in a Debian package leads to a rebuild: that is what a rebuild
+  # takes (the Dockerfile upgrades them). A finding in the Rust toolchain, in Node, crane or rclone is in
+  # something the Dockerfile pins, so a rebuild would not fix it; it goes to Brewless with the scan, for
+  # the admin panel. The toolchain itself moves by hand, never here.
+  #
+  # After the PHP job and whatever became of it, on main as that job left it. What was rebuilt for is
+  # remembered in a file of its own, security/rust-rebuilt.json: the PHP job rewrites security/rebuilt.json
+  # as a whole from its own scan, which would forget these.
+  rust:
+    needs: [updates]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+
+      - name: Scan the published Rust images
+        id: scan
+        run: |
+          version=$(grep -oE '^ARG RUST_VERSION=[0-9.]+$' rust/Dockerfile | cut -d= -f2)
+          [ -n "$version" ] || { echo "::error::rust/Dockerfile names no RUST_VERSION."; exit 1; }
+          IMAGES="brewless-base:rust brewless-builder:rust$version" bash scripts/scan-images.sh > scans.json
+          jq -r '.[] | "\(.image): \([.findings[] | select(.fixed != null)] | length) with a fix, \([.findings[] | select(.fixed == null)] | length) without"' scans.json
+          [ -f security/rust-rebuilt.json ] || echo '[]' > security/rust-rebuilt.json
+          # What a rebuild can fix: a Debian package with a fix out. The rest waits for a new pin or toolchain.
+          jq -c '[.[] as $s | $s.findings[] | select(.fixed != null and .type == "debian") | {id, severity, image: $s.image, package, fixed}]' scans.json > fixable.json
+          # The ones no rebuild was made for yet, so a fix Debian has not shipped to this release does not rebuild every hour (BL-338).
+          jq -c --slurpfile done security/rust-rebuilt.json '[.[] | select((.image + "|" + .id) as $k | ($done[0] | index($k)) | not)]' fixable.json > new.json
+          echo "new=$(jq length new.json)" >> "$GITHUB_OUTPUT"
+          # Which of the two to build without its cache: only the one with something new in it.
+          echo "fresh=$(jq -r '[.[] | .image | if startswith("brewless-base:") then "base" else "builder" end] | unique | join(" ")' new.json)" >> "$GITHUB_OUTPUT"
+
+      - name: Rebuild and publish
+        if: steps.scan.outputs.new != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FRESH: ${{ steps.scan.outputs.fresh }}
+        run: |
+          reason=$(jq -c '{vulnerabilities: .}' new.json)
+          # Started first and remembered after: a rebuild that did not start is tried again the next hour.
+          # A push with this workflow's token starts no other workflow, so rust.yml is started by name.
+          gh workflow run rust.yml --ref main -f fresh="$FRESH" -f reason="$reason"
+          jq -c '[.[] | .image + "|" + .id] | unique' fixable.json > security/rust-rebuilt.json
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add security/rust-rebuilt.json
+          git commit -m "fix(rust): security update of the Rust images" -m "$(jq -r '.[] | "- \(.id) in \(.package) (\(.image)), fixed in \(.fixed)"' new.json)" || true
+          git push origin HEAD:main
 
       - name: Report the scan to Brewless
         env:
