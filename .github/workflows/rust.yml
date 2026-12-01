@@ -6,14 +6,15 @@ name: Rust images
 #   ghcr.io/brewless/brewless-base:rust             what the application's binary runs on
 #   ghcr.io/brewless/brewless-builder:rust<version> the Rust toolchain and the tools of the build job
 #
-# During the trial this publishes from the trial's own branch too, and only when started by hand or
-# by a change to the images themselves. Brewless pins both by digest in its configuration; the hourly
-# watch, the scan and the webhook of the PHP images know nothing of these tags.
+# Published from main, when the images themselves change or when started by hand. Brewless pins both
+# by digest in its configuration (`brewless.build.rust`), so a new publish is used once those digests
+# are updated there; the hourly watch, the scan and the webhook of the PHP images know nothing of
+# these tags.
 on:
   pull_request:
     paths: ['rust/**', '.github/workflows/rust.yml']
   push:
-    branches: [main, feature/BL-406-rust-images]
+    branches: [main]
     paths: ['rust/**', '.github/workflows/rust.yml']
   workflow_dispatch:
 
