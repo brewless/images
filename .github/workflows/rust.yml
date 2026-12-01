@@ -1,0 +1,96 @@
+name: Rust images
+
+# The two images of a Laravel for Rust build (BL-406, a trial): rust/Dockerfile, as extra tags of the
+# packages the PHP images are published under.
+#
+#   ghcr.io/brewless/brewless-base:rust             what the application's binary runs on
+#   ghcr.io/brewless/brewless-builder:rust<version> the Rust toolchain and the tools of the build job
+#
+# During the trial this publishes from the trial's own branch too, and only when started by hand or
+# by a change to the images themselves. Brewless pins both by digest in its configuration; the hourly
+# watch, the scan and the webhook of the PHP images know nothing of these tags.
+on:
+  pull_request:
+    paths: ['rust/**', '.github/workflows/rust.yml']
+  push:
+    branches: [main, feature/BL-406-rust-images]
+    paths: ['rust/**', '.github/workflows/rust.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  RUST_VERSION: '1.100'
+
+# The actions are taken by commit, not by tag: a tag can be moved to other code, a commit cannot.
+jobs:
+  images:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: rust/Dockerfile
+          target: base
+          build-args: RUST_VERSION=${{ env.RUST_VERSION }}
+          platforms: linux/amd64
+          load: true
+          tags: brewless-base:ci
+          cache-from: type=gha,scope=rust-base
+          cache-to: type=gha,mode=max,scope=rust-base
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: rust/Dockerfile
+          target: builder
+          build-args: RUST_VERSION=${{ env.RUST_VERSION }}
+          platforms: linux/amd64
+          load: true
+          tags: brewless-builder:ci
+          cache-from: type=gha,scope=rust-builder
+          cache-to: type=gha,mode=max,scope=rust-builder
+
+      - name: Check the images
+        run: |
+          # The builder has every tool the build script calls.
+          docker run --rm -e RUST_VERSION brewless-builder:ci sh -c 'rustc --version | grep -q "^rustc $RUST_VERSION\." && cargo --version && node --version && npm --version && crane version && rclone version >/dev/null && php -r "echo PHP_VERSION, PHP_EOL;" && curl --version >/dev/null && zstd --version >/dev/null'
+          # The base starts the binary it is given, as the user the build sets, on every interface.
+          mkdir -p app/.brewless && printf '#!/bin/sh\necho "$SERVER_HOST:$SERVER_PORT $*"\n' > app/.brewless/app && chmod +x app/.brewless/app
+          test "$(docker run --rm --user www-data -v "$PWD/app:/app:ro" brewless-base:ci)" = '0.0.0.0:8080 '
+          test "$(docker run --rm --user www-data -v "$PWD/app:/app:ro" brewless-base:ci migrate --force)" = '0.0.0.0:8080 migrate --force'
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: github.event_name != 'pull_request'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Push
+        if: github.event_name != 'pull_request'
+        env:
+          OWNER: ghcr.io/${{ github.repository_owner }}
+        run: |
+          docker tag brewless-base:ci "$OWNER/brewless-base:rust"
+          docker tag brewless-builder:ci "$OWNER/brewless-builder:rust$RUST_VERSION"
+          docker push "$OWNER/brewless-base:rust"
+          docker push "$OWNER/brewless-builder:rust$RUST_VERSION"
+          {
+            echo '### Published'
+            echo
+            echo '| Image | Digest |'
+            echo '| --- | --- |'
+            echo "| \`$OWNER/brewless-base:rust\` | \`$(docker buildx imagetools inspect "$OWNER/brewless-base:rust" --format '{{json .Manifest}}' | jq -r .digest)\` |"
+            echo "| \`$OWNER/brewless-builder:rust$RUST_VERSION\` | \`$(docker buildx imagetools inspect "$OWNER/brewless-builder:rust$RUST_VERSION" --format '{{json .Manifest}}' | jq -r .digest)\` |"
+          } >> "$GITHUB_STEP_SUMMARY"

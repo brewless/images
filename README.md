@@ -9,6 +9,7 @@ without us.
 | --- | --- |
 | `brewless-base:php<version>` | What an application runs on: FrankenPHP, the usual PHP extensions and `uv` (the event loop of a realtime server), `pg_dump` and `pdftotext`, a default server configuration and entrypoint |
 | `brewless-builder:php<version>` | The base plus Composer, Node 24, `crane`, `rclone`, the PostgreSQL 18 client, `pgloader` and the MariaDB client; the build job in your project runs in it, and so do a file import from another S3 bucket and a database import |
+| `brewless-base:rust` and `brewless-builder:rust<version>` | A trial: what a [Laravel for Rust](https://laravel.com/rust) application runs on (Debian with certificates; the application is one binary) and what its build job runs in (the Rust toolchain, Node 24, `crane`, `rclone`). From `rust/`, published by `rust.yml` |
 | `brewless-realtime:<version>` | Laravel Reverb on its own, for the WebSockets of one application; see [Realtime](#realtime) |
 | `brewless-malware:<version>` | ClamAV and the runner of Malware Protection, which scans Object Storage buckets in the customer's own Scaleway account; see [Malware Protection](#malware-protection) |
 
