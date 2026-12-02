@@ -13,8 +13,8 @@ set -euo pipefail
 OWNER="${OWNER:-brewless}"
 # The versions are the lines of php-versions, unless VERSIONS names them.
 VERSIONS="${VERSIONS:-$(grep -E '^[0-9]+\.[0-9]+$' php-versions | tr '\n' ' ')}"
-# Pinned: a scanner that changes under us changes what we rebuild for.
-TRIVY_IMAGE="${TRIVY_IMAGE:-aquasec/trivy:0.58.1}"
+# Pinned, by digest: a scanner that changes under us changes what we rebuild for, and a tag can be moved.
+TRIVY_IMAGE="${TRIVY_IMAGE:-aquasec/trivy:0.58.1@sha256:ab70a02200597efa04748f210f793936eb647cbcdb0ea69cc30b226d6f5a22c7}"
 
 images=()
 if [ -n "${IMAGES:-}" ]; then

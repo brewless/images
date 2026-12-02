@@ -22,9 +22,8 @@ on:
     - cron: '17 * * * *'
   workflow_dispatch:
 
-permissions:
-  contents: write
-  actions: write
+# Nothing by default: each job below says what it needs, so a job added later starts with no rights.
+permissions: {}
 
 concurrency:
   group: runtime-updates
@@ -32,6 +31,10 @@ concurrency:
 
 jobs:
   updates:
+    # It commits what it changed to main and starts the workflow that publishes.
+    permissions:
+      contents: write
+      actions: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -151,6 +154,10 @@ jobs:
   rust:
     needs: [updates]
     if: ${{ !cancelled() }}
+    # It commits what it changed to main and starts the workflow that publishes.
+    permissions:
+      contents: write
+      actions: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
