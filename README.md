@@ -24,6 +24,28 @@ docker build --platform linux/amd64 --build-arg PHP_VERSION=8.4 --target base   
 docker build --platform linux/amd64 --build-arg PHP_VERSION=8.4 --target builder -t <registry>/brewless-builder:php8.4 .
 ```
 
+## Signed images
+
+Every image this repository publishes is signed keyless with
+[cosign](https://github.com/sigstore/cosign) by the workflow that pushed it, by
+its digest, right after the push: the run's GitHub OIDC token gets a
+certificate from Sigstore's Fulcio that names the workflow and the ref it ran
+on, and the signature is logged in Rekor. No key is kept anywhere. Brewless
+checks that signature before it takes a new digest of `brewless-base`,
+`brewless-builder` or `brewless-realtime` (BL-420): the certificate must name
+`images.yml` or `rust.yml` of this repository on `refs/heads/main`, from a run
+on `main` of this repository. A digest without it is reported, or refused once
+Brewless enforces it. Check one yourself:
+
+```bash
+cosign verify ghcr.io/brewless/brewless-base:php8.4 \
+  --certificate-identity https://github.com/brewless/images/.github/workflows/images.yml@refs/heads/main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+`rust.yml` signs the Rust images and `malware.yml` signs `brewless-malware`
+the same way, each under its own name.
+
 ## Security updates, by themselves
 
 `.github/workflows/runtime-updates.yml` runs every hour, at 17 minutes past. It compares the newest FrankenPHP release per PHP

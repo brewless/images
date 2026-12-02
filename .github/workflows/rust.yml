@@ -56,6 +56,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+      # Keyless signing (BL-420): the run's OIDC token is what Sigstore issues the certificate for.
+      id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -132,7 +134,11 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      - name: Push
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+      # Each image is signed keyless by its digest right after the push (BL-420); Brewless takes a new
+      # digest only with a signature of this workflow on refs/heads/main of brewless/images.
+      - name: Push and sign
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
           OWNER: ghcr.io/${{ github.repository_owner }}
@@ -148,10 +154,16 @@ jobs:
             echo
             echo '| Image | Digest |'
             echo '| --- | --- |'
-            echo "| \`$OWNER/brewless-base:rust\` | \`$(docker buildx imagetools inspect "$OWNER/brewless-base:rust" --format '{{json .Manifest}}' | jq -r .digest)\` |"
-            echo "| \`$OWNER/brewless-base:rust-bare\` | \`$(docker buildx imagetools inspect "$OWNER/brewless-base:rust-bare" --format '{{json .Manifest}}' | jq -r .digest)\` |"
-            echo "| \`$OWNER/brewless-builder:rust$RUST_VERSION\` | \`$(docker buildx imagetools inspect "$OWNER/brewless-builder:rust$RUST_VERSION" --format '{{json .Manifest}}' | jq -r .digest)\` |"
           } >> "$GITHUB_STEP_SUMMARY"
+          for tag in brewless-base:rust brewless-base:rust-bare "brewless-builder:rust$RUST_VERSION"; do
+            digest=$(docker buildx imagetools inspect "$OWNER/$tag" --format '{{json .Manifest}}' | jq -r .digest)
+            image="$OWNER/${tag%%:*}@$digest"
+            cosign sign --yes "$image"
+            cosign verify "$image" \
+              --certificate-identity "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/rust.yml@${GITHUB_REF}" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null
+            echo "| \`$OWNER/$tag\` | \`$digest\` |" >> "$GITHUB_STEP_SUMMARY"
+          done
 
       # Tell Brewless the Rust images are published (BL-412), with what the watch rebuilt them for. Every
       # publish may call: Brewless reads the digests itself and only acts on a base image that changed
