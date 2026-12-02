@@ -11,7 +11,7 @@ updates:
         patterns: ['*']
 
   - package-ecosystem: docker
-    directories: ['/', '/realtime', '/malware', '/rust']
+    directories: ['/', '/realtime', '/malware', '/rust', '/go']
     schedule:
       interval: weekly
     groups:
