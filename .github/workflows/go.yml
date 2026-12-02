@@ -1,0 +1,206 @@
+name: Go images
+
+# The two images of a Laravel for Go build (BL-448, a trial): go/Dockerfile, as extra tags of the
+# packages the PHP and Rust images are published under.
+#
+#   ghcr.io/brewless/brewless-base:go             what the application's binary runs on: distroless
+#                                                 static, no shell, no C library
+#   ghcr.io/brewless/brewless-builder:go<version> the Go toolchain and the tools of the build job
+#
+# Published from main, when the images themselves change or when started by hand. Before anything is
+# pushed, Trivy scans both images: an image it could not scan is not published, and a finding with a
+# fix in the base stops the run. Every image is signed keyless by its digest (BL-420) and Brewless is
+# told through the signed webhook, with `"runtime": "go"`; a Brewless that does not know the word yet
+# finds no image of its own changed and does nothing. The hourly watch (runtime-updates.yml) does not
+# look at these images yet: that is BL-455.
+#
+# The Go toolchain is the one named in GO_VERSION and in the builder's tag; the Dockerfile names it by
+# digest, which Dependabot moves. A new Go release is never taken by itself.
+on:
+  pull_request:
+    paths: ['go/**', '.github/workflows/go.yml']
+  push:
+    branches: [main]
+    paths: ['go/**', '.github/workflows/go.yml']
+  workflow_dispatch:
+    inputs:
+      fresh:
+        description: 'The images to build without their cache: "base", "builder" or "base builder"'
+        required: false
+        default: ''
+      reason:
+        description: 'What the runtime-updates workflow published for, as JSON: {"vulnerabilities": [...]}'
+        required: false
+        default: '{}'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: go-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GO_VERSION: '1.27'
+  TRIVY_IMAGE: aquasec/trivy:0.58.1@sha256:ab70a02200597efa04748f210f793936eb647cbcdb0ea69cc30b226d6f5a22c7
+
+# The actions are taken by commit, not by tag: a tag can be moved to other code, a commit cannot.
+jobs:
+  images:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      # Keyless signing (BL-420): the run's OIDC token is what Sigstore issues the certificate for.
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: go/Dockerfile
+          target: base
+          platforms: linux/amd64
+          load: true
+          no-cache: ${{ contains(github.event.inputs.fresh, 'base') }}
+          tags: brewless-base:ci
+          cache-from: type=gha,scope=go-base
+          cache-to: type=gha,mode=max,scope=go-base
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: go/Dockerfile
+          target: builder
+          platforms: linux/amd64
+          load: true
+          # A rebuild for a fix must run apt-get upgrade again, which a cached layer would skip.
+          no-cache: ${{ contains(github.event.inputs.fresh, 'builder') }}
+          tags: brewless-builder:ci
+          cache-from: type=gha,scope=go-builder
+          cache-to: type=gha,mode=max,scope=go-builder
+
+      - name: Check the images
+        run: |
+          # The builder has every tool the build script calls, and the Go of its tag.
+          docker run --rm -e GO_VERSION brewless-builder:ci sh -c 'go version | grep -q " go$GO_VERSION\." && test "$(go env CGO_ENABLED)" = 0 && node --version && npm --version && crane version && rclone version >/dev/null && php -r "echo PHP_VERSION, PHP_EOL;" && curl --version >/dev/null && zstd --version >/dev/null && git --version'
+          # It can put a live release's layer on a new base image without compiling: the script Brewless
+          # runs in it for that reads the image's manifest with PHP and moves the layer with crane.
+          test "$(echo '{"layers":[{"digest":"sha256:a"},{"digest":"sha256:b"}]}' | docker run --rm -i brewless-builder:ci php -r '$m = json_decode(stream_get_contents(STDIN), true); $l = is_array($m) ? end($m["layers"]) : null; echo is_array($l) ? $l["digest"] : "";')" = 'sha256:b'
+          docker run --rm brewless-builder:ci sh -c 'crane append --help >/dev/null && crane mutate --help >/dev/null && crane blob --help >/dev/null'
+          # The base has no shell, so a small static program compiled in the builder stands in for the
+          # application: it prints where it would listen and what it was given.
+          mkdir -p app/.brewless
+          cat > app/echo.go <<'GO'
+          package main
+
+          import (
+          	"fmt"
+          	"os"
+          	"strings"
+          )
+
+          func main() {
+          	fmt.Printf("%s:%s %s\n", os.Getenv("SERVER_HOST"), os.Getenv("SERVER_PORT"), strings.Join(os.Args[1:], " "))
+          }
+          GO
+          docker run --rm -v "$PWD/app:/app" -w /app brewless-builder:ci go build -o /app/.brewless/app echo.go
+          test "$(docker run --rm -v "$PWD/app:/app:ro" brewless-base:ci)" = '0.0.0.0:8080 '
+          test "$(docker run --rm -e PORT=9000 -v "$PWD/app:/app:ro" brewless-base:ci migrate --force)" = '0.0.0.0:9000 migrate --force'
+          test "$(docker run --rm -v "$PWD/app:/app:ro" brewless-base:ci web)" = '0.0.0.0:8080 '
+          test "$(docker run --rm --user www-data -v "$PWD/app:/app:ro" brewless-base:ci)" = '0.0.0.0:8080 '
+          # It does not run as root when nothing sets a user, and has no shell to start.
+          test "$(docker inspect --format '{{.Config.User}}' brewless-base:ci)" = 'www-data'
+          ! docker run --rm --entrypoint /bin/sh brewless-base:ci -c true 2>/dev/null
+
+      # Both images are scanned before anything is pushed. An image Trivy could not scan is not
+      # published; a finding in the base with a fix out stops the run, so it is rebuilt first. What the
+      # builder holds (git, curl, PHP's command line) never ships with an application, so its findings
+      # are reported in the summary and do not stop it.
+      - name: Scan the images
+        run: |
+          {
+            echo '### Scanned'
+            echo
+            echo '| Image | Findings |'
+            echo '| --- | --- |'
+          } >> "$GITHUB_STEP_SUMMARY"
+          for image in brewless-base:ci brewless-builder:ci; do
+            if ! docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v trivy-cache:/root/.cache "$TRIVY_IMAGE" image --quiet --scanners vuln \
+                --severity CRITICAL,HIGH --format json "$image" > "$RUNNER_TEMP/${image%%:*}.json"; then
+              echo "::error::Trivy could not scan $image; nothing is published."
+              exit 1
+            fi
+            total=$(jq '[.Results[]?.Vulnerabilities[]?] | length' "$RUNNER_TEMP/${image%%:*}.json")
+            fixed=$(jq '[.Results[]?.Vulnerabilities[]? | select(.FixedVersion != null and .FixedVersion != "")] | length' "$RUNNER_TEMP/${image%%:*}.json")
+            echo "| \`$image\` | $total CRITICAL/HIGH, $fixed with a fix |" >> "$GITHUB_STEP_SUMMARY"
+            if [ "$image" = brewless-base:ci ] && [ "$fixed" -gt 0 ]; then
+              echo "::error::The base image has $fixed finding(s) with a fix out; build it again without the cache first."
+              exit 1
+            fi
+          done
+
+      # Only main publishes: started by hand on another branch, it builds and checks and stops there.
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+      # Each image is signed keyless by its digest right after the push (BL-420); Brewless takes a new
+      # digest only with a signature of this workflow on refs/heads/main of brewless/images.
+      - name: Push and sign
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          OWNER: ghcr.io/${{ github.repository_owner }}
+        run: |
+          docker tag brewless-base:ci "$OWNER/brewless-base:go"
+          docker tag brewless-builder:ci "$OWNER/brewless-builder:go$GO_VERSION"
+          docker push "$OWNER/brewless-base:go"
+          docker push "$OWNER/brewless-builder:go$GO_VERSION"
+          {
+            echo '### Published'
+            echo
+            echo '| Image | Digest |'
+            echo '| --- | --- |'
+          } >> "$GITHUB_STEP_SUMMARY"
+          for tag in brewless-base:go "brewless-builder:go$GO_VERSION"; do
+            digest=$(docker buildx imagetools inspect "$OWNER/$tag" --format '{{json .Manifest}}' | jq -r .digest)
+            image="$OWNER/${tag%%:*}@$digest"
+            cosign sign --yes "$image"
+            cosign verify "$image" \
+              --certificate-identity "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/go.yml@${GITHUB_REF}" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null
+            echo "| \`$OWNER/$tag\` | \`$digest\` |" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+      # Tell Brewless the Go images are published, with what the watch rebuilt them for. Every
+      # publish may call: Brewless reads the digests itself and only acts on a base image that changed
+      # and fixed something. The request is signed over its moment and body with the shared secret; the
+      # address and the secret are repository secrets, which the logs of this public repository never show.
+      - name: Call Brewless
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          URL: ${{ secrets.BREWLESS_IMAGES_WEBHOOK_URL }}
+          SECRET: ${{ secrets.BREWLESS_IMAGES_WEBHOOK_SECRET }}
+          REASON: ${{ github.event.inputs.reason || '{}' }}
+        run: |
+          if [ -z "$URL" ] || [ -z "$SECRET" ]; then
+            echo "::warning::The secret BREWLESS_IMAGES_WEBHOOK_URL or BREWLESS_IMAGES_WEBHOOK_SECRET is not set; Brewless is not told."
+            exit 0
+          fi
+          body=$(echo "$REASON" | jq -c '{event: "published", runtime: "go", vulnerabilities: (.vulnerabilities // []), new_versions: []}')
+          moment="$(date +%s)"
+          signature="sha256=$(printf '%s' "$moment.$body" | openssl dgst -sha256 -hmac "$SECRET" -r | cut -d' ' -f1)"
+          # The body goes to curl as a file, never as an argument: Linux refuses one argument over 128 KiB, and
+          # the scan report of the PHP images outgrew that on 2 December 2026 (BL-418).
+          printf '%s' "$body" > "$RUNNER_TEMP/report.json"
+          status=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$URL" -H 'Content-Type: application/json' -H "X-Brewless-Timestamp: $moment" -H "X-Brewless-Signature: $signature" --data-binary "@$RUNNER_TEMP/report.json" 2>/dev/null) || status="no answer"
+          case "$status" in
+            2??) echo "Brewless took the report ($(wc -c < "$RUNNER_TEMP/report.json") bytes)." ;;
+            *) echo "::error::Brewless did not take the report: HTTP $status (the address is left out of this public log)."; exit 1 ;;
+          esac
