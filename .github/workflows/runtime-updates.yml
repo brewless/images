@@ -162,7 +162,7 @@ jobs:
         run: |
           version=$(grep -oE '^ARG RUST_VERSION=[0-9.]+$' rust/Dockerfile | cut -d= -f2)
           [ -n "$version" ] || { echo "::error::rust/Dockerfile names no RUST_VERSION."; exit 1; }
-          IMAGES="brewless-base:rust brewless-builder:rust$version" bash scripts/scan-images.sh > scans.json
+          IMAGES="brewless-base:rust brewless-base:rust-bare brewless-builder:rust$version" bash scripts/scan-images.sh > scans.json
           jq -r '.[] | "\(.image): \([.findings[] | select(.fixed != null)] | length) with a fix, \([.findings[] | select(.fixed == null)] | length) without"' scans.json
           [ -f security/rust-rebuilt.json ] || echo '[]' > security/rust-rebuilt.json
           # What a rebuild can fix: a Debian package with a fix out. The rest waits for a new pin or toolchain.
