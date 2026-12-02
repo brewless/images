@@ -74,6 +74,20 @@ jobs:
           tags: brewless-base:ci
           cache-from: type=gha,scope=rust-base
           cache-to: type=gha,mode=max,scope=rust-base
+      # A trial (BL-418): the base without Debian's userland. Published beside the other two under a
+      # tag of its own; no build uses it until Brewless is told to.
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: rust/Dockerfile
+          target: base-bare
+          build-args: RUST_VERSION=${{ env.RUST_VERSION }}
+          platforms: linux/amd64
+          load: true
+          no-cache: ${{ contains(github.event.inputs.fresh, 'base') }}
+          tags: brewless-base-bare:ci
+          cache-from: type=gha,scope=rust-base-bare
+          cache-to: type=gha,mode=max,scope=rust-base-bare
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -99,6 +113,17 @@ jobs:
           mkdir -p app/.brewless && printf '#!/bin/sh\necho "$SERVER_HOST:$SERVER_PORT $*"\n' > app/.brewless/app && chmod +x app/.brewless/app
           test "$(docker run --rm --user www-data -v "$PWD/app:/app:ro" brewless-base:ci)" = '0.0.0.0:8080 '
           test "$(docker run --rm --user www-data -v "$PWD/app:/app:ro" brewless-base:ci migrate --force)" = '0.0.0.0:8080 migrate --force'
+          # Neither base runs as root when nothing sets a user.
+          test "$(docker inspect --format '{{.Config.User}}' brewless-base:ci)" = 'www-data'
+          test "$(docker inspect --format '{{.Config.User}}' brewless-base-bare:ci)" = 'www-data'
+          # The bare base has no shell, so a script cannot stand in for the application there: a small
+          # program compiled in the builder does, and prints the same line.
+          printf 'fn main() { let a: Vec<String> = std::env::args().skip(1).collect(); println!("{}:{} {}", std::env::var("SERVER_HOST").unwrap(), std::env::var("SERVER_PORT").unwrap(), a.join(" ")); }\n' > app/echo.rs
+          docker run --rm -v "$PWD/app:/app" brewless-builder:ci rustc --edition 2024 -o /app/.brewless/app /app/echo.rs
+          test "$(docker run --rm -v "$PWD/app:/app:ro" brewless-base-bare:ci)" = '0.0.0.0:8080 '
+          test "$(docker run --rm -e PORT=9000 -v "$PWD/app:/app:ro" brewless-base-bare:ci migrate --force)" = '0.0.0.0:9000 migrate --force'
+          test "$(docker run --rm -v "$PWD/app:/app:ro" brewless-base-bare:ci web)" = '0.0.0.0:8080 '
+          ! docker run --rm --entrypoint /bin/sh brewless-base-bare:ci -c true 2>/dev/null
 
       # Only main publishes: started by hand on another branch, it builds and checks and stops there.
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -115,6 +140,8 @@ jobs:
           docker tag brewless-base:ci "$OWNER/brewless-base:rust"
           docker tag brewless-builder:ci "$OWNER/brewless-builder:rust$RUST_VERSION"
           docker push "$OWNER/brewless-base:rust"
+          docker tag brewless-base-bare:ci "$OWNER/brewless-base:rust-bare"
+          docker push "$OWNER/brewless-base:rust-bare"
           docker push "$OWNER/brewless-builder:rust$RUST_VERSION"
           {
             echo '### Published'
@@ -122,6 +149,7 @@ jobs:
             echo '| Image | Digest |'
             echo '| --- | --- |'
             echo "| \`$OWNER/brewless-base:rust\` | \`$(docker buildx imagetools inspect "$OWNER/brewless-base:rust" --format '{{json .Manifest}}' | jq -r .digest)\` |"
+            echo "| \`$OWNER/brewless-base:rust-bare\` | \`$(docker buildx imagetools inspect "$OWNER/brewless-base:rust-bare" --format '{{json .Manifest}}' | jq -r .digest)\` |"
             echo "| \`$OWNER/brewless-builder:rust$RUST_VERSION\` | \`$(docker buildx imagetools inspect "$OWNER/brewless-builder:rust$RUST_VERSION" --format '{{json .Manifest}}' | jq -r .digest)\` |"
           } >> "$GITHUB_STEP_SUMMARY"
 
