@@ -25,6 +25,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+      # Keyless signing (BL-420): the run's OIDC token is what Sigstore issues the certificate for.
+      id-token: write
     uses: ./.github/workflows/images.yml
     with:
       publish: true

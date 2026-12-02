@@ -3,6 +3,14 @@ name: Build the images
 # The jobs that build the images, and publish them when the caller says so. Called by
 # publish.yml (a push to main) and by build.yml (a pull request). It asks for no permissions of
 # its own: it gets the ones of its caller, and only publish.yml may write packages.
+#
+# Every image it publishes is signed keyless with cosign (BL-420): the run's GitHub OIDC token gets a
+# short-lived certificate from Sigstore's Fulcio for this workflow, and the signature is logged in
+# Rekor. Brewless checks it before it takes a new digest: the identity must be this file on
+# refs/heads/main of brewless/images, from a run on main of brewless/images. Check one by hand:
+#   cosign verify ghcr.io/brewless/brewless-base:php8.4 \
+#     --certificate-identity https://github.com/brewless/images/.github/workflows/images.yml@refs/heads/main \
+#     --certificate-oidc-issuer https://token.actions.githubusercontent.com
 on:
   workflow_call:
     inputs:
@@ -53,7 +61,10 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        if: inputs.publish
+      - id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           target: ${{ matrix.target }}
@@ -63,6 +74,16 @@ jobs:
           tags: ghcr.io/${{ github.repository_owner }}/brewless-${{ matrix.target }}:php${{ matrix.php }}
           cache-from: type=gha,scope=${{ matrix.target }}-${{ matrix.php }}
           cache-to: type=gha,mode=max,scope=${{ matrix.target }}-${{ matrix.php }}
+      # Signed by the digest the push made, never by the tag, which could have moved since.
+      - name: Sign
+        if: inputs.publish
+        env:
+          IMAGE: ghcr.io/${{ github.repository_owner }}/brewless-${{ matrix.target }}@${{ steps.push.outputs.digest }}
+        run: |
+          cosign sign --yes "$IMAGE"
+          cosign verify "$IMAGE" \
+            --certificate-identity "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/images.yml@${GITHUB_REF}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null
 
   # brewless-realtime carries its own version (realtime/VERSION). A published
   # version is never replaced: Brewless pins it, so a change to the image
@@ -81,6 +102,8 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        if: inputs.publish
       - name: Version
         id: version
         env:
@@ -121,12 +144,19 @@ jobs:
           docker logs realtime 2>&1 | grep -q 'code 4200'
           out="$(timeout 30 docker run --rm brewless-realtime:ci 2>&1 || true)"
           echo "$out" | grep -q 'missing required variable'
-      - name: Push
+      - name: Push and sign
         if: steps.version.outputs.publish == 'true'
         env:
           TAGS: ${{ steps.version.outputs.tags }}
+          IMAGE: ghcr.io/${{ github.repository_owner }}/brewless-realtime
         run: |
           for tag in $(echo "$TAGS" | tr ',' ' '); do
             docker tag brewless-realtime:ci "$tag"
             docker push "$tag"
           done
+          # The three tags are one image: one digest, signed once.
+          digest=$(docker buildx imagetools inspect "${TAGS%%,*}" --format '{{json .Manifest}}' | jq -r .digest)
+          cosign sign --yes "$IMAGE@$digest"
+          cosign verify "$IMAGE@$digest" \
+            --certificate-identity "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/images.yml@${GITHUB_REF}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null
