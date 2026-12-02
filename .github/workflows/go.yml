@@ -11,8 +11,9 @@ name: Go images
 # pushed, Trivy scans both images: an image it could not scan is not published, and a finding with a
 # fix in the base stops the run. Every image is signed keyless by its digest (BL-420) and Brewless is
 # told through the signed webhook, with `"runtime": "go"`; a Brewless that does not know the word yet
-# finds no image of its own changed and does nothing. The hourly watch (runtime-updates.yml) does not
-# look at these images yet: that is BL-455.
+# finds no image of its own changed and does nothing. The hourly watch (runtime-updates.yml) scans
+# these images, moves the pinned Go and distroless digests for a Go patch release or a fix in the
+# base, and starts this workflow (BL-455).
 #
 # The Go toolchain is the one named in GO_VERSION and in the builder's tag; the Dockerfile names it by
 # digest, which Dependabot moves. A new Go release is never taken by itself.

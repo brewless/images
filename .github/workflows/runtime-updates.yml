@@ -14,6 +14,11 @@ name: Runtime security updates
 # rebuilds, publishes and tells Brewless. The two jobs share nothing: the PHP job is what it was, and
 # neither rebuilds or publishes the other's images.
 #
+# The two Go images are watched by a third job (BL-455). They pin what they are built from by
+# digest (the Go image, distroless), so a rebuild alone fixes only the builder's Debian packages. A
+# new Go patch release, or a fix in the base, moves those digests to what the tags hold now, commits
+# that and starts go.yml.
+#
 # This repository is public, and so are its Actions logs: the webhook address and its secret are
 # both repository secrets, which GitHub masks, and nothing here prints them.
 on:
@@ -219,6 +224,119 @@ jobs:
           signature="sha256=$(printf '%s' "$moment.$body" | openssl dgst -sha256 -hmac "$SECRET" -r | cut -d' ' -f1)"
           # The body goes to curl as a file, never as an argument: Linux refuses one argument over 128 KiB, and
           # the scan report of the PHP images outgrew that on 2 December 2026 (BL-418).
+          printf '%s' "$body" > "$RUNNER_TEMP/report.json"
+          status=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$URL" -H 'Content-Type: application/json' -H "X-Brewless-Timestamp: $moment" -H "X-Brewless-Signature: $signature" --data-binary "@$RUNNER_TEMP/report.json" 2>/dev/null) || status="no answer"
+          case "$status" in
+            2??) echo "Brewless took the report ($(wc -c < "$RUNNER_TEMP/report.json") bytes)." ;;
+            *) echo "::error::Brewless did not take the report: HTTP $status (the address is left out of this public log)."; exit 1 ;;
+          esac
+
+  # The Go images (BL-455): brewless-base:go, distroless static with the entrypoint, and the builder
+  # with the Go toolchain. Both start from images named by digest, so what a rebuild can do is limited:
+  #   - a fix in a Debian package of the builder: rebuilt without the cache (apt-get upgrade);
+  #   - a newer Go patch release of the minor in go.yml (the standard library is compiled into every
+  #     binary, the entrypoint's included), or a finding with a fix in the base: the digests of
+  #     golang:<minor>-trixie and distroless are moved to what those tags hold now, committed, and
+  #     both images rebuilt. Brewless hears of the new images from go.yml.
+  # A Go patch release fixes the standard library of what is built after it, not of a binary that is
+  # live: an application is compiled again by its next deploy.
+  go:
+    needs: [rust]
+    if: ${{ !cancelled() }}
+    permissions:
+      contents: write
+      actions: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+
+      - name: Scan the published Go images
+        id: scan
+        run: |
+          minor=$(grep -oE "^  GO_VERSION: '[0-9]+\.[0-9]+'" .github/workflows/go.yml | grep -oE '[0-9]+\.[0-9]+')
+          [ -n "$minor" ] || { echo "::error::go.yml names no GO_VERSION."; exit 1; }
+          echo "minor=$minor" >> "$GITHUB_OUTPUT"
+          IMAGES="brewless-base:go brewless-builder:go$minor" bash scripts/scan-images.sh > scans.json
+          jq -r '.[] | "\(.image): \([.findings[] | select(.fixed != null)] | length) with a fix, \([.findings[] | select(.fixed == null)] | length) without"' scans.json
+          [ -f security/go-rebuilt.json ] || echo '[]' > security/go-rebuilt.json
+          # In the builder a Debian fix is taken by a rebuild; anything with a fix in the base needs newer digests.
+          jq -c '[.[] as $s | $s.findings[] | select(.fixed != null and ($s.image | startswith("brewless-base:") or .type == "debian")) | {id, severity, image: $s.image, package, fixed, type}]' scans.json > fixable.json
+          jq -c --slurpfile done security/go-rebuilt.json '[.[] | select((.image + "|" + .id) as $k | ($done[0] | index($k)) | not)]' fixable.json > new.json
+          echo "new=$(jq length new.json)" >> "$GITHUB_OUTPUT"
+          echo "base=$(jq '[.[] | select(.image | startswith("brewless-base:"))] | length' new.json)" >> "$GITHUB_OUTPUT"
+
+      - name: Look for a newer Go release
+        id: toolchain
+        env:
+          MINOR: ${{ steps.scan.outputs.minor }}
+        run: |
+          pinned=$(grep -oE '^FROM golang:[^ ]+@sha256:[0-9a-f]{64}' go/Dockerfile | head -1 | cut -d' ' -f2)
+          # Read from the image's configuration (GOLANG_VERSION), so nothing is pulled.
+          current=$(docker buildx imagetools inspect "$pinned" --format '{{json .Image}}' | jq -r '(."linux/amd64" // .) | .config.Env[] | select(startswith("GOLANG_VERSION=")) | "go" + ltrimstr("GOLANG_VERSION=")')
+          latest=$(curl -fsSL 'https://go.dev/dl/?mode=json&include=all' | jq -r --arg m "go$MINOR." '[.[] | select(.stable) | .version | select(startswith($m))] | first // empty')
+          echo "Go in the images: $current. Latest release of $MINOR: ${latest:-unknown}."
+          echo "current=$current" >> "$GITHUB_OUTPUT"
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+
+      - name: Move the pinned images and publish
+        if: steps.scan.outputs.base != '0' || (steps.toolchain.outputs.latest != '' && steps.toolchain.outputs.latest != steps.toolchain.outputs.current)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MINOR: ${{ steps.scan.outputs.minor }}
+          LATEST: ${{ steps.toolchain.outputs.latest }}
+        run: |
+          golang="golang:$MINOR-trixie"
+          distroless=gcr.io/distroless/static-debian13:latest
+          golang_digest=$(docker buildx imagetools inspect "$golang" --format '{{json .Manifest}}' | jq -r .digest)
+          distroless_digest=$(docker buildx imagetools inspect "$distroless" --format '{{json .Manifest}}' | jq -r .digest)
+          # The Go image may follow a release by a few hours: only a tag that holds it is taken, the next hour tries again.
+          held=$(docker buildx imagetools inspect "$golang@$golang_digest" --format '{{json .Image}}' | jq -r '(."linux/amd64" // .) | .config.Env[] | select(startswith("GOLANG_VERSION=")) | "go" + ltrimstr("GOLANG_VERSION=")')
+          if [ -n "$LATEST" ] && [ "$held" != "$LATEST" ] && [ "${{ steps.scan.outputs.base }}" = 0 ]; then
+            echo "$golang still holds $held, not $LATEST yet."
+            exit 0
+          fi
+          sed -i -E "s#^(FROM golang:[^@ ]+)@sha256:[0-9a-f]{64}#\1@$golang_digest#; s#^(FROM gcr.io/distroless/static-debian13)@sha256:[0-9a-f]{64}#\1@$distroless_digest#" go/Dockerfile
+          if git diff --quiet go/Dockerfile; then
+            echo "The pinned images are the newest already; a finding in the base waits for its fix to reach them."
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          jq -c '[.[] | select(.image | startswith("brewless-base:")) | .image + "|" + .id] + $done[0] | unique' --slurpfile done security/go-rebuilt.json new.json > done.json && mv done.json security/go-rebuilt.json
+          git add go/Dockerfile security/go-rebuilt.json
+          git commit -m "fix(go): $held and the newest distroless under the Go images" -m "$(jq -r '.[] | "- \(.id) in \(.package) (\(.image)), fixed in \(.fixed)"' new.json)"
+          git push origin HEAD:main
+          # A push with this workflow's token starts no other workflow, so go.yml is started by name.
+          jq -c --arg go "$held" '{fresh: "base builder", reason: ({vulnerabilities: [.[] | del(.type)], toolchain: $go} | tojson)}' new.json | gh workflow run go.yml --ref main --json
+
+      - name: Rebuild the builder for a Debian fix
+        if: steps.scan.outputs.new != '0' && steps.scan.outputs.base == '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git pull --ff-only origin main
+          jq -c '{fresh: "builder", reason: ({vulnerabilities: [.[] | del(.type)]} | tojson)}' new.json | gh workflow run go.yml --ref main --json
+          jq -c '[.[] | .image + "|" + .id] + $done[0] | unique' --slurpfile done security/go-rebuilt.json new.json > done.json && mv done.json security/go-rebuilt.json
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add security/go-rebuilt.json
+          git commit -m "fix(go): security update of the Go builder" -m "$(jq -r '.[] | "- \(.id) in \(.package) (\(.image)), fixed in \(.fixed)"' new.json)" || true
+          git push origin HEAD:main
+
+      - name: Report the scan to Brewless
+        env:
+          URL: ${{ secrets.BREWLESS_IMAGES_WEBHOOK_URL }}
+          SECRET: ${{ secrets.BREWLESS_IMAGES_WEBHOOK_SECRET }}
+        run: |
+          if [ -z "$URL" ] || [ -z "$SECRET" ]; then
+            echo "::warning::The secret BREWLESS_IMAGES_WEBHOOK_URL or BREWLESS_IMAGES_WEBHOOK_SECRET is not set; Brewless is not told."
+            exit 0
+          fi
+          body=$(jq -c '{event: "scanned", runtime: "go", scans: [.[] | {image, findings: [.findings[] | {id, severity, package, installed, fixed}]}]}' scans.json)
+          moment="$(date +%s)"
+          signature="sha256=$(printf '%s' "$moment.$body" | openssl dgst -sha256 -hmac "$SECRET" -r | cut -d' ' -f1)"
           printf '%s' "$body" > "$RUNNER_TEMP/report.json"
           status=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$URL" -H 'Content-Type: application/json' -H "X-Brewless-Timestamp: $moment" -H "X-Brewless-Signature: $signature" --data-binary "@$RUNNER_TEMP/report.json" 2>/dev/null) || status="no answer"
           case "$status" in
