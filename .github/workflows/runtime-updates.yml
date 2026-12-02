@@ -121,11 +121,13 @@ jobs:
             message="feat: PHP $(echo "$ADDED" | jq -r 'join(" and ")') available"
           fi
           [ "$PHP" = '{}' ] || message="$message (PHP $(echo "$PHP" | jq -r '[.[]] | join(", ")'))"
-          git commit -m "$message" -m "$(jq -r '.[] | "- \(.id) in \(.package) (\(.image)), fixed in \(.fixed)"' new.json)" || true
+          # Message and inputs go by file and stdin, not as arguments, which Linux caps at 128 KiB each (BL-418).
+          { echo "$message"; echo; jq -r '.[] | "- \(.id) in \(.package) (\(.image)), fixed in \(.fixed)"' new.json; } > "$RUNNER_TEMP/message.txt"
+          git commit -F "$RUNNER_TEMP/message.txt" || true
           git push origin HEAD:main
-          reason=$(jq -cn --argjson php "$PHP" --argjson added "$ADDED" --slurpfile new new.json '{php: $php, new_versions: $added, vulnerabilities: [$new[0][] | {id, severity, image, package, fixed}]}')
           # A push with this workflow's token starts no other workflow, so publish is started by name.
-          gh workflow run publish.yml --ref main -f reason="$reason"
+          jq -cn --argjson php "$PHP" --argjson added "$ADDED" --slurpfile new new.json '{reason: ({php: $php, new_versions: $added, vulnerabilities: [$new[0][] | {id, severity, image, package, fixed}]} | tojson)}' \
+            | gh workflow run publish.yml --ref main --json
 
       - name: Report the scan to Brewless
         env:
@@ -139,8 +141,14 @@ jobs:
           body=$(jq -c '{event: "scanned", scans: [.[] | {image, findings: [.findings[] | {id, severity, package, installed, fixed}]}]}' scans.json)
           moment="$(date +%s)"
           signature="sha256=$(printf '%s' "$moment.$body" | openssl dgst -sha256 -hmac "$SECRET" -r | cut -d' ' -f1)"
-          curl -fsS -o /dev/null -X POST "$URL" -H 'Content-Type: application/json' -H "X-Brewless-Timestamp: $moment" -H "X-Brewless-Signature: $signature" --data "$body" 2>/dev/null \
-            || { echo "::error::Brewless did not take the report (the address and the error are left out of this public log)."; exit 1; }
+          # The body goes to curl as a file, never as an argument: Linux refuses one argument over 128 KiB, and
+          # the scan report of the PHP images outgrew that on 2 December 2026 (BL-418).
+          printf '%s' "$body" > "$RUNNER_TEMP/report.json"
+          status=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$URL" -H 'Content-Type: application/json' -H "X-Brewless-Timestamp: $moment" -H "X-Brewless-Signature: $signature" --data-binary "@$RUNNER_TEMP/report.json" 2>/dev/null) || status="no answer"
+          case "$status" in
+            2??) echo "Brewless took the report ($(wc -c < "$RUNNER_TEMP/report.json") bytes)." ;;
+            *) echo "::error::Brewless did not take the report: HTTP $status (the address is left out of this public log)."; exit 1 ;;
+          esac
 
   # The Rust images (BL-412): brewless-base:rust, which a Laravel for Rust binary runs on, and the
   # builder it is compiled in. Only a fix in a Debian package leads to a rebuild: that is what a rebuild
@@ -186,10 +194,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           FRESH: ${{ steps.scan.outputs.fresh }}
         run: |
-          reason=$(jq -c '{vulnerabilities: .}' new.json)
           # Started first and remembered after: a rebuild that did not start is tried again the next hour.
           # A push with this workflow's token starts no other workflow, so rust.yml is started by name.
-          gh workflow run rust.yml --ref main -f fresh="$FRESH" -f reason="$reason"
+          # The inputs go by stdin, not as arguments (BL-418).
+          jq -c --arg fresh "$FRESH" '{fresh: $fresh, reason: ({vulnerabilities: .} | tojson)}' new.json | gh workflow run rust.yml --ref main --json
           jq -c '[.[] | .image + "|" + .id] | unique' fixable.json > security/rust-rebuilt.json
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
@@ -209,5 +217,11 @@ jobs:
           body=$(jq -c '{event: "scanned", scans: [.[] | {image, findings: [.findings[] | {id, severity, package, installed, fixed}]}]}' scans.json)
           moment="$(date +%s)"
           signature="sha256=$(printf '%s' "$moment.$body" | openssl dgst -sha256 -hmac "$SECRET" -r | cut -d' ' -f1)"
-          curl -fsS -o /dev/null -X POST "$URL" -H 'Content-Type: application/json' -H "X-Brewless-Timestamp: $moment" -H "X-Brewless-Signature: $signature" --data "$body" 2>/dev/null \
-            || { echo "::error::Brewless did not take the report (the address and the error are left out of this public log)."; exit 1; }
+          # The body goes to curl as a file, never as an argument: Linux refuses one argument over 128 KiB, and
+          # the scan report of the PHP images outgrew that on 2 December 2026 (BL-418).
+          printf '%s' "$body" > "$RUNNER_TEMP/report.json"
+          status=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$URL" -H 'Content-Type: application/json' -H "X-Brewless-Timestamp: $moment" -H "X-Brewless-Signature: $signature" --data-binary "@$RUNNER_TEMP/report.json" 2>/dev/null) || status="no answer"
+          case "$status" in
+            2??) echo "Brewless took the report ($(wc -c < "$RUNNER_TEMP/report.json") bytes)." ;;
+            *) echo "::error::Brewless did not take the report: HTTP $status (the address is left out of this public log)."; exit 1 ;;
+          esac

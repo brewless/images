@@ -183,5 +183,11 @@ jobs:
           body=$(echo "$REASON" | jq -c '{event: "published", runtime: "rust", vulnerabilities: (.vulnerabilities // []), new_versions: []}')
           moment="$(date +%s)"
           signature="sha256=$(printf '%s' "$moment.$body" | openssl dgst -sha256 -hmac "$SECRET" -r | cut -d' ' -f1)"
-          curl -fsS -o /dev/null -X POST "$URL" -H 'Content-Type: application/json' -H "X-Brewless-Timestamp: $moment" -H "X-Brewless-Signature: $signature" --data "$body" 2>/dev/null \
-            || { echo "::error::Brewless did not take the report (the address and the error are left out of this public log)."; exit 1; }
+          # The body goes to curl as a file, never as an argument: Linux refuses one argument over 128 KiB, and
+          # the scan report of the PHP images outgrew that on 2 December 2026 (BL-418).
+          printf '%s' "$body" > "$RUNNER_TEMP/report.json"
+          status=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$URL" -H 'Content-Type: application/json' -H "X-Brewless-Timestamp: $moment" -H "X-Brewless-Signature: $signature" --data-binary "@$RUNNER_TEMP/report.json" 2>/dev/null) || status="no answer"
+          case "$status" in
+            2??) echo "Brewless took the report ($(wc -c < "$RUNNER_TEMP/report.json") bytes)." ;;
+            *) echo "::error::Brewless did not take the report: HTTP $status (the address is left out of this public log)."; exit 1 ;;
+          esac
