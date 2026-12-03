@@ -8,7 +8,12 @@
 
 :{$PORT:8080} {
 	root * /app/public
-	encode zstd br gzip
+	# Only gzip. bunny.net keeps one copy of a file for every visitor and
+	# hands it out whatever encodings the browser asked for. After releases
+	# on 3 December 2026 Safari got the zstd copy of the console's scripts,
+	# kept it for good (immutable) and never ran it: a white page. Every
+	# browser reads gzip.
+	encode gzip
 
 	# Fingerprinted build output can be cached for a year.
 	@build path /build/*
