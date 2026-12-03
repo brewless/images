@@ -262,7 +262,8 @@ jobs:
           jq -r '.[] | "\(.image): \([.findings[] | select(.fixed != null)] | length) with a fix, \([.findings[] | select(.fixed == null)] | length) without"' scans.json
           [ -f security/go-rebuilt.json ] || echo '[]' > security/go-rebuilt.json
           # In the builder a Debian fix is taken by a rebuild; anything with a fix in the base needs newer digests.
-          jq -c '[.[] as $s | $s.findings[] | select(.fixed != null and ($s.image | startswith("brewless-base:") or .type == "debian")) | {id, severity, image: $s.image, package, fixed, type}]' scans.json > fixable.json
+          # The parentheses around the image test matter: without them jq reads .type from the image name and stops.
+          jq -c '[.[] as $s | $s.findings[] | select(.fixed != null and (($s.image | startswith("brewless-base:")) or .type == "debian")) | {id, severity, image: $s.image, package, fixed, type}]' scans.json > fixable.json
           jq -c --slurpfile done security/go-rebuilt.json '[.[] | select((.image + "|" + .id) as $k | ($done[0] | index($k)) | not)]' fixable.json > new.json
           echo "new=$(jq length new.json)" >> "$GITHUB_OUTPUT"
           echo "base=$(jq '[.[] | select(.image | startswith("brewless-base:"))] | length' new.json)" >> "$GITHUB_OUTPUT"
