@@ -234,6 +234,7 @@ where the application does not read it.
 | `MW_SCAN_JOB_ID` | (`watch`) The job definition of `scan` |
 | `MW_MIRROR_URL` | (`update`) The fallback mirror |
 | `MW_SCRATCH` | Default `/var/lib/brewless-malware`: downloads and definitions, on disk because `/tmp` is memory in a Serverless Job |
+| `MW_SCRATCH_MB` | (`scan`) The job's local storage in MB, default 1000. After 768 MB for the definitions, a chunk takes a quarter of the rest and one file at most half; a larger file is reported unsupported |
 | `MW_DB_DIR` | Use the definitions in this directory instead of the bucket's (`selftest`, and `update` without `MW_BUCKET`, locally and in CI) |
 | `PORT`, `MW_STREAM_MAX`, `MW_THREADS` | (`serve`) Port (8080), the largest body (`100M`) and clamd's threads (the CPUs) |
 
