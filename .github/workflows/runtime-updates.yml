@@ -143,7 +143,8 @@ jobs:
           git commit -F "$RUNNER_TEMP/message.txt" || true
           git push origin HEAD:main
           # A push with this workflow's token starts no other workflow, so publish is started by name.
-          jq -cn --argjson php "$PHP" --argjson added "$ADDED" --slurpfile new new.json '{reason: ({php: $php, new_versions: $added, vulnerabilities: [$new[0][] | {id, severity, image, package, fixed}]} | tojson)}' \
+          bash scripts/fit-vulnerabilities.sh < new.json > dispatched.json
+          jq -cn --argjson php "$PHP" --argjson added "$ADDED" --slurpfile new dispatched.json '{reason: ({php: $php, new_versions: $added, vulnerabilities: [$new[0][] | {id, severity, image, package, fixed}]} | tojson)}' \
             | gh workflow run publish.yml --ref main --json
 
       - name: Report the scan to Brewless
@@ -214,7 +215,7 @@ jobs:
           # Started first and remembered after: a rebuild that did not start is tried again the next hour.
           # A push with this workflow's token starts no other workflow, so rust.yml is started by name.
           # The inputs go by stdin, not as arguments (BL-418).
-          jq -c --arg fresh "$FRESH" '{fresh: $fresh, reason: ({vulnerabilities: .} | tojson)}' new.json | gh workflow run rust.yml --ref main --json
+          bash scripts/fit-vulnerabilities.sh < new.json | jq -c --arg fresh "$FRESH" '{fresh: $fresh, reason: ({vulnerabilities: .} | tojson)}' | gh workflow run rust.yml --ref main --json
           jq -c '[.[] | .image + "|" + .id] | unique' fixable.json > security/rust-rebuilt.json
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
@@ -322,7 +323,7 @@ jobs:
           git commit -m "fix(go): $held and the newest distroless under the Go images" -m "$(jq -r '.[] | "- \(.id) in \(.package) (\(.image)), fixed in \(.fixed)"' new.json)"
           git push origin HEAD:main
           # A push with this workflow's token starts no other workflow, so go.yml is started by name.
-          jq -c --arg go "$held" '{fresh: "base builder", reason: ({vulnerabilities: [.[] | del(.type)], toolchain: $go} | tojson)}' new.json | gh workflow run go.yml --ref main --json
+          bash scripts/fit-vulnerabilities.sh < new.json | jq -c --arg go "$held" '{fresh: "base builder", reason: ({vulnerabilities: [.[] | del(.type)], toolchain: $go} | tojson)}' | gh workflow run go.yml --ref main --json
 
       - name: Rebuild the builder for a Debian fix
         if: steps.scan.outputs.new != '0' && steps.scan.outputs.base == '0'
@@ -330,7 +331,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           git pull --ff-only origin main
-          jq -c '{fresh: "builder", reason: ({vulnerabilities: [.[] | del(.type)]} | tojson)}' new.json | gh workflow run go.yml --ref main --json
+          bash scripts/fit-vulnerabilities.sh < new.json | jq -c '{fresh: "builder", reason: ({vulnerabilities: [.[] | del(.type)]} | tojson)}' | gh workflow run go.yml --ref main --json
           jq -c '[.[] | .image + "|" + .id] + $done[0] | unique' --slurpfile done security/go-rebuilt.json new.json > done.json && mv done.json security/go-rebuilt.json
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
