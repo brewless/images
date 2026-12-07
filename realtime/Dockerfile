@@ -4,7 +4,7 @@
 # its own, for one customer application at a time. No database, no cache
 # server, no code of that application: only the keys it broadcasts with.
 #
-#   docker build --platform linux/amd64 -t <registry>/brewless-realtime:1.2.8 realtime
+#   docker build --platform linux/amd64 -t <registry>/brewless-realtime:1.2.9 realtime
 
 ARG PHP_VERSION=8.4
 
@@ -45,7 +45,11 @@ COPY . .
 # without running anything of theirs (no scripts, no plugins), so no code of a
 # package runs before its licence was looked at; what Laravel does after an
 # install, finding its packages, is run by name afterwards.
-RUN composer install --no-dev --no-interaction --no-progress --classmap-authoritative --no-scripts --no-plugins \
+# composer audit stops the build when a package in composer.lock has a known advisory (BL-532): the
+# hourly watch only sees what Trivy rates CRITICAL or HIGH, and this image ran for a month on a
+# laravel/framework with 16 advisories of which only one was rated high.
+RUN composer audit --locked --no-dev --abandoned=ignore --no-interaction --no-plugins \
+    && composer install --no-dev --no-interaction --no-progress --classmap-authoritative --no-scripts --no-plugins \
     && composer licenses --no-dev --no-plugins --format=json | php check-licenses.php \
     && test -f vendor/laravel/framework/LICENSE.md && test -f vendor/laravel/reverb/LICENSE.md \
     && php artisan package:discover --ansi
