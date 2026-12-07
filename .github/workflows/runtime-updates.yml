@@ -94,16 +94,28 @@ jobs:
           echo "realtime=$(jq '[.[] | select(.image | startswith("brewless-realtime:"))] | length' new.json)" >> "$GITHUB_OUTPUT"
           echo "composer=$(jq -r '[.[] | select(.image | startswith("brewless-realtime:")) | select(.type == "composer") | .package] | unique | join(" ")' new.json)" >> "$GITHUB_OUTPUT"
 
+      # Trivy only reports CRITICAL and HIGH, so an advisory rated medium or low never updated the realtime
+      # image's packages: it ran for a month on a laravel/framework with 16 advisories (BL-532). composer
+      # audit names every package of composer.lock with a known advisory, whatever its rating.
+      - name: Audit the realtime image's Composer packages
+        id: audit
+        run: |
+          docker run --rm -v "$PWD/realtime:/app" -w /app composer:2 audit --locked --no-dev --abandoned=ignore --format=json --no-interaction > audit.json || true
+          echo "packages=$(jq -r '(.advisories // {}) | keys | join(" ")' audit.json)" >> "$GITHUB_OUTPUT"
+
       - name: Update the realtime image's Composer packages
-        if: steps.scan.outputs.composer != ''
+        id: composer
+        if: steps.scan.outputs.composer != '' || steps.audit.outputs.packages != ''
         env:
-          PACKAGES: ${{ steps.scan.outputs.composer }}
+          PACKAGES: ${{ steps.scan.outputs.composer }} ${{ steps.audit.outputs.packages }}
         run: |
           # shellcheck disable=SC2086
           docker run --rm -v "$PWD/realtime:/app" -w /app composer:2 update $PACKAGES --with-all-dependencies --no-dev --no-interaction --no-progress --no-scripts --ignore-platform-req=ext-uv --ignore-platform-req=ext-pcntl
+          # An advisory without a fix leaves composer.lock as it was: that rebuilds nothing, every hour again.
+          git diff --quiet realtime/composer.lock || echo "changed=true" >> "$GITHUB_OUTPUT"
 
       - name: Raise the realtime version
-        if: steps.scan.outputs.realtime != '0' || steps.php.outputs.newer != '{}'
+        if: steps.scan.outputs.realtime != '0' || steps.php.outputs.newer != '{}' || steps.composer.outputs.changed == 'true'
         run: |
           version="$(tr -d '[:space:]' < realtime/VERSION)"
           next="$(echo "$version" | awk -F. '{print $1"."$2"."$3+1}')"
@@ -111,7 +123,7 @@ jobs:
           sed -i "s/brewless-realtime:$version/brewless-realtime:$next/g" realtime/Dockerfile README.md
 
       - name: Commit and publish
-        if: steps.php.outputs.newer != '{}' || steps.scan.outputs.new != '0'
+        if: steps.php.outputs.newer != '{}' || steps.scan.outputs.new != '0' || steps.composer.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           PHP: ${{ steps.php.outputs.newer }}
@@ -127,7 +139,7 @@ jobs:
           fi
           [ "$PHP" = '{}' ] || message="$message (PHP $(echo "$PHP" | jq -r '[.[]] | join(", ")'))"
           # Message and inputs go by file and stdin, not as arguments, which Linux caps at 128 KiB each (BL-418).
-          { echo "$message"; echo; jq -r '.[] | "- \(.id) in \(.package) (\(.image)), fixed in \(.fixed)"' new.json; } > "$RUNNER_TEMP/message.txt"
+          { echo "$message"; echo; jq -r '.[] | "- \(.id) in \(.package) (\(.image)), fixed in \(.fixed)"' new.json; jq -r '(.advisories // {}) | to_entries[] | .key as $p | .value[] | "- \(.cve // .advisoryId) in \($p) (composer audit of brewless-realtime)"' audit.json; } > "$RUNNER_TEMP/message.txt"
           git commit -F "$RUNNER_TEMP/message.txt" || true
           git push origin HEAD:main
           # A push with this workflow's token starts no other workflow, so publish is started by name.
