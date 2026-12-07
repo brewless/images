@@ -138,7 +138,7 @@ jobs:
           docker run -d --name realtime -p 8080:8080 \
             -e REVERB_APP_ID=123456 -e REVERB_APP_KEY=ci-key -e REVERB_APP_SECRET=ci-secret brewless-realtime:ci
           for i in $(seq 1 20); do curl -fsS http://localhost:8080/up && break; sleep 1; done
-          curl -fsS http://localhost:8080/up
+          curl -fsS http://localhost:8080/up || { docker logs realtime; exit 1; }
           docker stop realtime
           test "$(docker inspect -f '{{.State.ExitCode}}' realtime)" = 0
           docker logs realtime 2>&1 | grep -q 'code 4200'
