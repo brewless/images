@@ -20,7 +20,7 @@
 
 # The entrypoint is a small static program, and www-data (33), the user the build sets, is added to
 # the two files that name users.
-FROM golang:1.27-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28 AS entrypoint
+FROM golang:1.27-trixie@sha256:e17ef984a78b9e4048c33cd891d1d50c1a004fbb1293c34f4edffbce432a5282 AS entrypoint
 COPY go/entrypoint.go /src/entrypoint.go
 RUN cd /src && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /brewless-entrypoint entrypoint.go \
     && mkdir /etc-bare \
@@ -49,7 +49,7 @@ USER www-data
 ENTRYPOINT ["brewless-entrypoint"]
 CMD ["web"]
 
-FROM golang:1.27-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28 AS builder
+FROM golang:1.27-trixie@sha256:e17ef984a78b9e4048c33cd891d1d50c1a004fbb1293c34f4edffbce432a5282 AS builder
 
 # Node for the frontend, crane to push the layer, rclone to keep Go's caches in a bucket between
 # builds. PHP's command line is here because the build script's own helpers (fetching the source,
