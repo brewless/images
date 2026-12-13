@@ -82,10 +82,6 @@ CMD ["web"]
 
 FROM base AS builder
 
-# Fills OPcache's file cache of an application at build time; the build calls it when it is there.
-COPY php/opcache-prefill.php /usr/local/lib/brewless/opcache-prefill.php
-COPY --chmod=755 php/opcache-prefill.sh /usr/local/bin/brewless-opcache-prefill
-
 # Composer, Node (the Debian build: the base is Debian too), crane, which
 # pushes a layer on top of an image through the registry API, and rclone, which
 # copies the files of an existing S3 bucket into the application's own bucket.
