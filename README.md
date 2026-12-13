@@ -112,14 +112,8 @@ The build job runs in the builder image, installs your dependencies, builds
 your frontend, packs the result as one layer and puts that layer on top of the
 base image through the registry API. The same commit gives the same image.
 
-Before it packs the layer, the build runs `brewless-opcache-prefill` (builder
-image only): it caches Laravel's events (`event:cache`, which needs no
-environment) and fills OPcache's file cache in `bootstrap/cache/opcache`, so a
-container that starts cold reads compiled code instead of parsing it. OPcache
-only reads a cache written by the same server, so FrankenPHP itself compiles
-the files the web server reads, and the artisan commands of a start write
-theirs. A container then caches only its configuration when it starts
-(`config:cache`); routes and views are not cached, as on Laravel Vapor.
+A container caches only its configuration when it starts (`config:cache`);
+routes and views are not cached, as on Laravel Vapor.
 
 ## Your own server configuration
 
