@@ -20,13 +20,13 @@ mark entrypoint
 
 if [ -f artisan ]; then
     # Configuration comes from the environment of this container, so it can
-    # only be cached here, not at build time.
+    # only be cached here, not at build time. Routes and views are not cached
+    # at all, as on Laravel Vapor: on a quarter of a vCPU each artisan run
+    # costs about three seconds of a cold start, while registering the routes
+    # and compiling a view on first use costs a request milliseconds. A route
+    # that is built from a database or the environment stays correct too.
     php artisan config:cache --no-interaction >/dev/null
     mark config:cache
-    php artisan route:cache --no-interaction >/dev/null
-    mark route:cache
-    php artisan view:cache --no-interaction >/dev/null
-    mark view:cache
 fi
 
 case "${1:-web}" in
