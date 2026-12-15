@@ -4,7 +4,7 @@
 # its own, for one customer application at a time. No database, no cache
 # server, no code of that application: only the keys it broadcasts with.
 #
-#   docker build --platform linux/amd64 -t <registry>/brewless-realtime:1.2.11 realtime
+#   docker build --platform linux/amd64 -t <registry>/brewless-realtime:1.2.12 realtime
 
 ARG PHP_VERSION=8.4
 
@@ -24,7 +24,9 @@ RUN apk add --no-cache libuv \
     && php -m | grep -qx pcntl && php -m | grep -qx uv
 
 # Security fixes of the Alpine packages that are out since the PHP image was made: a rebuild picks
-# them up, which is what the scheduled scan relies on (runtime-updates.yml, BL-303).
+# them up, which is what the scheduled scan relies on (runtime-updates.yml, BL-303). ALPINE_REFRESH
+# is a new value on every run of images.yml, so the build cache never keeps this layer.
+ARG ALPINE_REFRESH=none
 RUN apk upgrade --no-cache
 
 # Refuse a PHP without the fixes of the 19 November 2026 security release
@@ -35,7 +37,7 @@ RUN php -r '$min = ["8.3" => "8.3.37", "8.4" => "8.4.28", "8.5" => "8.5.13"][PHP
 
 FROM php AS vendor
 
-COPY --from=composer:2@sha256:50ea4d33fdcde1adb0f045547295faa1548b33872e5f789dae5b02ce2fb5de93 /usr/bin/composer /usr/bin/composer
+COPY --from=composer:2@sha256:72b7358043c66f61f85234610172b9878ba503d9a88c208a9cf7875cb3d9381c /usr/bin/composer /usr/bin/composer
 
 WORKDIR /app
 COPY . .
