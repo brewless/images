@@ -49,6 +49,10 @@ RUN apt-get update \
 
 # Security fixes of the Debian packages that are out since the FrankenPHP image was made: a rebuild
 # picks them up, which is what the scheduled scan relies on (runtime-updates.yml, BL-303).
+# DEBIAN_REFRESH is a new value on every run of images.yml: without it the build cache kept this
+# layer for as long as FrankenPHP's tag stayed on the same digest, so a rebuild for a Debian fix
+# published the same packages again and the watch counted the finding as rebuilt.
+ARG DEBIAN_REFRESH=none
 RUN apt-get update \
     && apt-get upgrade -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
@@ -98,11 +102,11 @@ FROM base AS builder
 # proposes a new digest when one of them is released (.github/dependabot.yml). The FrankenPHP image
 # the base starts from is the exception, on purpose: it follows its tag, so a rebuild picks up a
 # patched PHP the day it is published, and the build refuses a PHP that is too old.
-COPY --from=composer:2@sha256:50ea4d33fdcde1adb0f045547295faa1548b33872e5f789dae5b02ce2fb5de93 /usr/bin/composer /usr/bin/composer
-COPY --from=node:24-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 /usr/local/bin/node /usr/local/bin/node
-COPY --from=node:24-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 /usr/local/lib/node_modules /usr/local/lib/node_modules
+COPY --from=composer:2@sha256:72b7358043c66f61f85234610172b9878ba503d9a88c208a9cf7875cb3d9381c /usr/bin/composer /usr/bin/composer
+COPY --from=node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 /usr/local/bin/node /usr/local/bin/node
+COPY --from=node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 /usr/local/lib/node_modules /usr/local/lib/node_modules
 COPY --from=gcr.io/go-containerregistry/crane:v0.22.1@sha256:1f968817b95790bed063f71175aa6b8ff879fa17064020415f3e18bb6e6a36e1 /ko-app/crane /usr/local/bin/crane
-COPY --from=rclone/rclone:1.75.2@sha256:2687085f718d3c628f7fdfb77c52a1d344332aed543110bb88088f2c70d43eb5 /usr/local/bin/rclone /usr/local/bin/rclone
+COPY --from=rclone/rclone:1.76.1@sha256:62dae32d3bf7a5d665b6bdb184ae8a154f94a4ef3481de0172d9f25768166134 /usr/local/bin/rclone /usr/local/bin/rclone
 COPY --from=ghcr.io/dimitri/pgloader@sha256:a1d4a78e78a64e46cd3fc7dfc57d24eb91ffb1a5520f2b1f55631815e3658d6e /usr/local/bin/pgloader /usr/local/bin/pgloader
 
 # The key the PostgreSQL repository signs its packages with (fingerprint

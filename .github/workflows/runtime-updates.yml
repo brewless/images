@@ -82,6 +82,8 @@ jobs:
         run: |
           bash scripts/scan-images.sh > scans.json
           jq -r '.[] | "\(.image): \([.findings[] | select(.fixed != null)] | length) with a fix, \([.findings[] | select(.fixed == null)] | length) without"' scans.json
+          # Which packages those fixes are in, so a fix that stays after a rebuild can be traced from this log.
+          jq -r '.[] | .image as $i | [.findings[] | select(.fixed != null) | "\(.package) \(.installed) -> \(.fixed)"] | unique[] | "  \($i): \(.)"' scans.json
           # The fixable findings no rebuild was made for yet: security/rebuilt.json holds the ones the last rebuild was for,
           # so a finding the rebuild could not fix (one that waits for FrankenPHP itself) does not rebuild every hour.
           mkdir -p security
