@@ -34,11 +34,17 @@ jobs:
   # Tell Brewless the images are published (BL-303), with the realtime version and what the runtime-updates
   # workflow published for, the new PHP minors among it (new_versions, BL-305) included. Brewless reads the images from ghcr.io itself and rolls new ones out to every
   # application; it only acts when a digest changed, so every publish may call. The request is signed over
-  # its moment and body with the shared secret. The address and the secret are repository secrets: the
-  # Actions logs of this public repository never show them.
+  # its moment and body with the shared secret. The address and the secret are secrets of the environment
+  # `images`: the Actions logs of this public repository never show them.
   notify:
     needs: [publish]
     if: github.ref == 'refs/heads/main'
+    # The webhook's address and secret live in the GitHub environment `images`, which only main may use
+    # (BL-419): a workflow on another branch cannot read them. deployment: false keeps the hourly runs
+    # out of the deployment history.
+    environment:
+      name: images
+      deployment: false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
