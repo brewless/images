@@ -165,12 +165,27 @@ jobs:
             echo "| \`$OWNER/$tag\` | \`$digest\` |" >> "$GITHUB_STEP_SUMMARY"
           done
 
+
+  # Its own job, so only this job takes the environment `images` and the builds of pull requests and
+  # other branches never ask for it (BL-419).
+  notify:
+    needs: [images]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    # The webhook's address and secret live in the GitHub environment `images`, which only main may use
+    # (BL-419): a workflow on another branch cannot read them. deployment: false keeps the hourly runs
+    # out of the deployment history.
+    environment:
+      name: images
+      deployment: false
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
       # Tell Brewless the Rust images are published (BL-412), with what the watch rebuilt them for. Every
       # publish may call: Brewless reads the digests itself and only acts on a base image that changed
       # and fixed something. The request is signed over its moment and body with the shared secret; the
-      # address and the secret are repository secrets, which the logs of this public repository never show.
+      # address and the secret are secrets of the environment `images`, which the logs of this public
+      # repository never show.
       - name: Call Brewless
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
           URL: ${{ secrets.BREWLESS_IMAGES_WEBHOOK_URL }}
           SECRET: ${{ secrets.BREWLESS_IMAGES_WEBHOOK_SECRET }}

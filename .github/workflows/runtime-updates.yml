@@ -20,7 +20,8 @@ name: Runtime security updates
 # that and starts go.yml.
 #
 # This repository is public, and so are its Actions logs: the webhook address and its secret are
-# both repository secrets, which GitHub masks, and nothing here prints them.
+# both secrets of the environment `images` (only main may use it, BL-419), which GitHub masks, and
+# nothing here prints them.
 on:
   schedule:
     # At :17, away from the top of the hour when GitHub's scheduler is busiest.
@@ -40,6 +41,12 @@ jobs:
     permissions:
       contents: write
       actions: write
+    # The webhook's address and secret live in the GitHub environment `images`, which only main may use
+    # (BL-419): a workflow on another branch cannot read them. deployment: false keeps the hourly runs
+    # out of the deployment history.
+    environment:
+      name: images
+      deployment: false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -186,6 +193,12 @@ jobs:
     permissions:
       contents: write
       actions: write
+    # The webhook's address and secret live in the GitHub environment `images`, which only main may use
+    # (BL-419): a workflow on another branch cannot read them. deployment: false keeps the hourly runs
+    # out of the deployment history.
+    environment:
+      name: images
+      deployment: false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -261,6 +274,12 @@ jobs:
     permissions:
       contents: write
       actions: write
+    # The webhook's address and secret live in the GitHub environment `images`, which only main may use
+    # (BL-419): a workflow on another branch cannot read them. deployment: false keeps the hourly runs
+    # out of the deployment history.
+    environment:
+      name: images
+      deployment: false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
