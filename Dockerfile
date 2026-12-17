@@ -24,10 +24,23 @@ FROM dunglas/frankenphp:1-php${PHP_VERSION} AS base
 # Laravel does not start without it. On the older versions it is there already and nothing is done.
 # What is downloaded is checked against its SHA-256 before it is unpacked: the commit and the
 # checksum are changed together.
+#
+# uv on 8.6: PHP's own 8.6.1 image no longer ships pecl, which install-php-extensions installs uv with,
+# so the 8.6 image builds uv 0.3.1 (the release pecl hands out) from its tagged commit against
+# Debian's libuv, the way it builds redis. libuv itself stays, its headers go once uv is built.
 ARG PHPREDIS_FOR_PHP_86=a6ce1e60b3e81ce3b25174aa5aaefd5590dc64fd
 ARG PHPREDIS_FOR_PHP_86_SHA256=79288312706263ad0744391752fd9a62273d5a73c4e6e6a42ff2819e76363533
+ARG UV_FOR_PHP_86=e56d640371a5d99eea2e9437cf4739c82e82d99e
+ARG UV_FOR_PHP_86_SHA256=c9e100d6c7452346942751e4a7a14b5f5841b829921ea761420c72b5e6cf57c2
 RUN if [ "$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;')" = "8.6" ]; then \
-        install-php-extensions pdo_pgsql pdo_mysql mbstring intl bcmath pcntl zip gd exif opcache uv \
+        install-php-extensions pdo_pgsql pdo_mysql mbstring intl bcmath pcntl zip gd exif opcache \
+        && apt-get update && apt-get install -y --no-install-recommends libuv1 libuv1-dev \
+        && curl -fsSL -o /tmp/uv.tar.gz "https://github.com/amphp/ext-uv/archive/${UV_FOR_PHP_86}.tar.gz" \
+        && echo "${UV_FOR_PHP_86_SHA256}  /tmp/uv.tar.gz" | sha256sum -c - \
+        && tar xzf /tmp/uv.tar.gz -C /tmp && rm /tmp/uv.tar.gz \
+        && cd "/tmp/ext-uv-${UV_FOR_PHP_86}" && phpize && ./configure --with-uv && make -j"$(nproc)" && make install \
+        && docker-php-ext-enable uv && cd / && rm -rf "/tmp/ext-uv-${UV_FOR_PHP_86}" \
+        && apt-get purge -y libuv1-dev && apt-get autoremove -y && rm -rf /var/lib/apt/lists/* \
         && curl -fsSL -o /tmp/phpredis.tar.gz "https://github.com/phpredis/phpredis/archive/${PHPREDIS_FOR_PHP_86}.tar.gz" \
         && echo "${PHPREDIS_FOR_PHP_86_SHA256}  /tmp/phpredis.tar.gz" | sha256sum -c - \
         && tar xzf /tmp/phpredis.tar.gz -C /tmp && rm /tmp/phpredis.tar.gz \
