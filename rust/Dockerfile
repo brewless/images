@@ -55,7 +55,7 @@ RUN rustc --edition 2024 -C opt-level=s -C panic=abort -C strip=symbols -o /brew
     && printf '%s\n' 'root:x:0:0:root:/root:/sbin/nologin' 'www-data:x:33:33:www-data:/app:/sbin/nologin' 'nobody:x:65534:65534:nobody:/nonexistent:/sbin/nologin' 'nonroot:x:65532:65532:nonroot:/home/nonroot:/sbin/nologin' > /etc-bare/passwd \
     && printf '%s\n' 'root:x:0:' 'www-data:x:33:' 'nobody:x:65534:' 'nonroot:x:65532:' > /etc-bare/group
 
-FROM gcr.io/distroless/cc-debian13@sha256:e8343d4a7da8bb210df0c3ea29de38bbadbba6c773bed0cd8bde506fca3a5c44 AS base-bare
+FROM gcr.io/distroless/cc-debian13@sha256:d3060f1f46d2e4b2e11b5dfc1244df4402ec9f3e3cc2ecca5eae6bd1ee76890a AS base-bare
 
 COPY --from=entrypoint /brewless-entrypoint /usr/local/bin/brewless-entrypoint
 COPY --from=entrypoint /etc-bare/passwd /etc-bare/group /etc/
