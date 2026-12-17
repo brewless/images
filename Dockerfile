@@ -62,7 +62,7 @@ RUN apt-get update \
 # 8.6 that is its first release, 8.6.0, of the same day.
 # runtime-updates.yml rewrites this line when a PHP release or a new minor is out (BL-305): keep
 # it on one line, in this form, with the newest version as the fallback after ??.
-RUN php -r '$min = ["8.3" => "8.3.37", "8.4" => "8.4.28", "8.5" => "8.5.13"][PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION] ?? "8.6.0"; if (version_compare(PHP_VERSION, $min, "<")) { fwrite(STDERR, "PHP ".PHP_VERSION." is older than ".$min.PHP_EOL); exit(1); }'
+RUN php -r '$min = ["8.3" => "8.3.38", "8.4" => "8.4.29", "8.5" => "8.5.14"][PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION] ?? "8.6.1"; if (version_compare(PHP_VERSION, $min, "<")) { fwrite(STDERR, "PHP ".PHP_VERSION." is older than ".$min.PHP_EOL); exit(1); }'
 
 # Defaults. An application that brings docker/Caddyfile, docker/entrypoint.sh
 # or docker/php.ini replaces the one it brings.

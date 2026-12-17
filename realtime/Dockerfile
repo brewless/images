@@ -4,7 +4,7 @@
 # its own, for one customer application at a time. No database, no cache
 # server, no code of that application: only the keys it broadcasts with.
 #
-#   docker build --platform linux/amd64 -t <registry>/brewless-realtime:1.2.14 realtime
+#   docker build --platform linux/amd64 -t <registry>/brewless-realtime:1.2.15 realtime
 
 ARG PHP_VERSION=8.4
 
@@ -33,7 +33,7 @@ RUN apk upgrade --no-cache
 # (CVE-2026-115560 among them), which also carries the PHP2Shell fix.
 # runtime-updates.yml rewrites this line when a PHP release or a new minor is out (BL-305): keep
 # it on one line, in this form, with the newest version as the fallback after ??.
-RUN php -r '$min = ["8.3" => "8.3.37", "8.4" => "8.4.28", "8.5" => "8.5.13"][PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION] ?? "8.6.0"; if (version_compare(PHP_VERSION, $min, "<")) { fwrite(STDERR, "PHP ".PHP_VERSION." is older than ".$min.PHP_EOL); exit(1); }'
+RUN php -r '$min = ["8.3" => "8.3.38", "8.4" => "8.4.29", "8.5" => "8.5.14"][PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION] ?? "8.6.1"; if (version_compare(PHP_VERSION, $min, "<")) { fwrite(STDERR, "PHP ".PHP_VERSION." is older than ".$min.PHP_EOL); exit(1); }'
 
 FROM php AS vendor
 
