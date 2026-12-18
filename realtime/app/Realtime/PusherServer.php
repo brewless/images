@@ -13,22 +13,18 @@ use Laravel\Reverb\Protocols\Pusher\Server;
 /**
  * Reverb's Pusher server, with three changes.
  *
- * It keeps a list of the open connections. Reverb itself only knows the
- * connections that joined a channel, and on a stop it drops them without a
- * close frame. This one closes every connection with Pusher code 4200
+ * It keeps a list of the open connections. On a stop Reverb drops them
+ * without a close frame. This one closes every connection with Pusher code 4200
  * ("reconnect immediately"), which pusher-js and Laravel Echo answer by
  * connecting again straight away.
  *
- * It closes a connection from an Origin that is not allowed. Reverb sends the
- * error but leaves the socket open, and a client that ignores the error can
- * still subscribe to public channels.
+ * It closes a connection from an Origin that is not allowed with Pusher code
+ * 4009. Reverb (since 1.14) terminates it too, but without a close code.
  *
  * It counts every open connection against the ceiling (REVERB_APP_MAX_CONNECTIONS)
- * and closes the one that is too many with Pusher code 4004. Reverb counts
- * only the connections that joined a channel, so a browser that connects and
- * subscribes to nothing would never be one too many, and it leaves the socket
- * of a refused one open, where it still takes memory and keeps a serverless
- * container awake.
+ * and closes the one that is too many with Pusher code 4004. Since 1.14 Reverb
+ * counts every open connection too and terminates the one too many, but
+ * without a close code; with 4004 pusher-js knows not to reconnect at once.
  */
 final class PusherServer extends Server
 {
@@ -38,8 +34,12 @@ final class PusherServer extends Server
 
     public const int OVER_CAPACITY = 4004;
 
-    /** @var array<string, Connection> */
-    private array $connections = [];
+    /**
+     * Its own list, apart from Reverb's ConnectionRegistry (protected $connections since Reverb 1.14).
+     *
+     * @var array<string, Connection>
+     */
+    private array $openConnections = [];
 
     private bool $stopping = false;
 
@@ -60,21 +60,21 @@ final class PusherServer extends Server
             return;
         }
 
-        if ($connection->app()->hasMaxConnectionLimit() && count($this->connections) >= $connection->app()->maxConnections()) {
+        if ($connection->app()->hasMaxConnectionLimit() && count($this->openConnections) >= $connection->app()->maxConnections()) {
             $connection->send((string) json_encode((new ConnectionLimitExceeded)->payload()));
             $this->socket($connection)->close(pack('n', self::OVER_CAPACITY).'Over connection quota');
 
             return;
         }
 
-        $this->connections[$connection->identifier()] = $connection;
+        $this->openConnections[$connection->identifier()] = $connection;
 
         parent::open($connection);
     }
 
     public function close(Connection $connection): void
     {
-        unset($this->connections[$connection->identifier()]);
+        unset($this->openConnections[$connection->identifier()]);
 
         parent::close($connection);
     }
@@ -86,16 +86,16 @@ final class PusherServer extends Server
     {
         $this->stopping = true;
 
-        foreach ($this->connections as $connection) {
+        foreach ($this->openConnections as $connection) {
             $this->closeWithReconnect($connection);
         }
 
-        return count($this->connections);
+        return count($this->openConnections);
     }
 
     public function hasOpenConnections(): bool
     {
-        return $this->connections !== [];
+        return $this->openConnections !== [];
     }
 
     private function closeWithReconnect(Connection $connection): void
