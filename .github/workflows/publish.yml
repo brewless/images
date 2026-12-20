@@ -8,8 +8,8 @@ on:
     # brewless-malware has its own workflow (malware.yml), and so have the Rust images (rust.yml); a
     # change to those alone rebuilds and rolls out no PHP base or builder image.
     # Nor does a change to the hourly watch or to what it remembers (security/): those rebuild when they find something.
-    # Nor does the workflow that merges Dependabot's pull requests: it builds nothing.
-    paths-ignore: ['rust/**', '.github/workflows/rust.yml', 'malware/**', '.github/workflows/malware.yml', '.github/workflows/signature-mirror.yml', '.github/workflows/runtime-updates.yml', '.github/workflows/dependabot-merge.yml', 'security/**']
+    # Nor do the workflows that merge Dependabot's pull requests or strip Claude attribution: they build nothing.
+    paths-ignore: ['rust/**', '.github/workflows/rust.yml', 'malware/**', '.github/workflows/malware.yml', '.github/workflows/signature-mirror.yml', '.github/workflows/runtime-updates.yml', '.github/workflows/dependabot-merge.yml', '.github/workflows/strip-claude-attribution.yml', 'security/**']
   workflow_dispatch:
     inputs:
       reason:
